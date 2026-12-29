@@ -13,12 +13,14 @@
     info: null,
     mode: store.get("mode", "chart"),
     charts: [], chartFilter: "",
+    remote: { open: false, ref: "", version: "", busy: false, error: "" }, // "open remote chart" form
     chart: null,          // chartRef in chart mode
     files: null,          // chartFiles of whatever is open
     helmfiles: [], hfFile: store.get("hfFile", ""), hfEnv: store.get("hfEnv", "default"),
     hf: null,             // { releases, res, error }
     release: null,        // helmfile release
     chartNote: "",
+    chartFetched: false,  // helmfile mode: the source came from the fetch cache
     busy: false,
     res: null, docs: [], notes: [], errors: [],
     layers: [],
@@ -84,6 +86,7 @@
     document.addEventListener("change", onInput);
     document.addEventListener("keydown", (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); rerender(); }
+      else if (e.key === "Enter" && /^remote-(ref|version)$/.test(e.target.id)) { e.preventDefault(); pullRemote(); }
     });
     // closing or refreshing the tab drops its SOPS key on the server
     window.addEventListener("pagehide", () => {
@@ -204,13 +207,14 @@
     const el = $("#side-body");
     if (S.mode === "chart") {
       const f = S.chartFilter.toLowerCase();
-      const items = S.charts.filter((c) => !f || (c.name + " " + c.path).toLowerCase().includes(f));
+      const items = S.charts.filter((c) => !f || (c.name + " " + chartWhere(c)).toLowerCase().includes(f));
       el.innerHTML =
+        remoteFormHTML() +
         `<div class="field"><input id="chart-filter" placeholder="Filter ${S.charts.length} charts" value="${esc(S.chartFilter)}"></div>` +
         (items.length ? `<ul class="list">${items.map((c) => `
           <li data-action="pick-chart" data-path="${esc(c.path)}" class="${S.chart && S.chart.path === c.path ? "on" : ""}">
-            <div class="t">${esc(c.name)} <span class="tag">${esc(c.version || "?")}</span>${c.kind === "tgz" ? '<span class="tag">tgz</span>' : ""}</div>
-            <div class="s" title="${esc(c.path)}">${esc(c.path)}</div>
+            <div class="t">${esc(c.name)} <span class="tag">${esc(c.version || "?")}</span>${c.kind === "dir" ? "" : `<span class="tag">${esc(c.kind)}</span>`}${c.remote ? `<span class="link x" data-action="remote-forget" data-path="${esc(c.path)}" title="Remove from the cache">✕</span>` : ""}</div>
+            <div class="s" title="${esc(chartWhere(c))}">${esc(chartWhere(c))}</div>
           </li>`).join("")}</ul>` : `<p class="muted">No Chart.yaml found under the root.</p>`);
       return;
     }
@@ -239,6 +243,28 @@
           : vis.map(item).join("")}</ul>`;
     }
     el.innerHTML = html;
+  }
+
+  // chartWhere is the line under a chart's name: its folder, or its remote ref.
+  function chartWhere(c) {
+    if (!c.remote) return c.path;
+    const v = c.remote.version;
+    return c.remote.ref + (v === c.version || /\.tgz$/.test(c.remote.ref) ? "" : ` (${v || "latest"})`);
+  }
+
+  // chartKey is what saved values and --set lines are stored under. Versions of
+  // one remote chart share it, so overrides survive a version change.
+  const chartKey = () => (S.chart.remote ? "remote:" + S.chart.remote.ref : S.chart.path);
+
+  function remoteFormHTML() {
+    const R = S.remote;
+    if (!R.open) return `<div class="field"><span class="link" data-action="remote-toggle">+ Open remote chart</span></div>`;
+    return `<div class="remote">
+      <div class="field"><label for="remote-ref">Remote chart</label><input id="remote-ref" spellcheck="false" placeholder="oci://host/path/chart or repo/chart" value="${esc(R.ref)}"></div>
+      <div class="field"><label for="remote-version">Version</label><input id="remote-version" spellcheck="false" placeholder="latest" value="${esc(R.version)}"></div>
+      <div><button class="btn primary" data-action="remote-pull" ${R.busy ? "disabled" : ""}>${R.busy ? '<span class="spin"></span> Pulling…' : "Open"}</button>
+        <span class="link" data-action="remote-toggle">close</span></div>
+      ${R.error ? `<div class="errbar" role="alert">${esc(R.error)}</div>` : ""}</div>`;
   }
 
   // ---- main ------------------------------------------------------------------
@@ -275,6 +301,7 @@
         <div class="field"><label>Kube version</label><input id="f-kube" value="${esc(S.form.kubeVersion)}" placeholder="helm default" style="width:110px"></div>
         <label class="ctl"><input type="checkbox" id="f-auto" ${S.auto ? "checked" : ""}> auto</label>
         <button class="btn primary" data-action="render" ${S.busy ? "disabled" : ""}>Render</button>
+        ${S.chart.remote ? `<button class="btn" data-action="remote-repull" ${S.remote.busy ? "disabled" : ""} title="Run helm pull again and replace the cached copy">Re-pull chart</button>` : ""}
         <span class="status ${statusCls}" title="${esc(r ? r.cmd : "")}">${status}</span>
       </div>`;
     }
@@ -284,14 +311,15 @@
       <div class="title">${esc(rel.name)} <span class="tag">${esc(rel.namespace || "-")}</span> <span class="tag">${esc(rel.chart)}${rel.version ? "@" + esc(rel.version) : ""}</span></div>
       <div class="field"><label>Kube version</label><input id="f-kube" value="${esc(S.form.kubeVersion)}" placeholder="helm default" style="width:110px"></div>
       <button class="btn primary" data-action="render" ${S.busy ? "disabled" : ""}>Render</button>
+      ${S.chartFetched ? `<button class="btn" data-action="hf-refetch" ${S.busy ? "disabled" : ""} title="Run helmfile fetch again, replace the cached chart source, and render">Re-fetch chart</button>` : ""}
       <span class="status ${statusCls}" title="${esc(r ? r.cmd : "")}">${status}</span>
     </div>`;
   }
 
   function leftHTML() {
     if (S.mode === "chart") {
-      const vals = store.get("values:" + S.chart.path, "");
-      const set = store.get("set:" + S.chart.path, "");
+      const vals = store.get("values:" + chartKey(), "");
+      const set = store.get("set:" + chartKey(), "");
       return `<div class="pane-h"><b>Values</b><span class="grow"></span>
           <span class="link" data-action="defaults">copy defaults</span><span class="link" data-action="clear-values">clear</span></div>
         <textarea id="values" spellcheck="false" placeholder="# your overrides, merged over values.yaml&#10;replicaCount: 2">${esc(vals)}</textarea>
@@ -751,6 +779,11 @@
       case "sops-close": return $("#sops-dlg").close();
       case "sops-apply": return applySops($("#sops-key").value);
       case "sops-forget": return forgetSops();
+      case "remote-toggle": S.remote.open = !S.remote.open; S.remote.error = ""; drawSide(); if (S.remote.open) $("#remote-ref").focus(); return;
+      case "remote-pull": return pullRemote();
+      case "remote-repull": return pullRemote(S.chart);
+      case "remote-forget": return forgetRemote(t.dataset.path);
+      case "hf-refetch": return renderRelease(true, true, true);
       case "pick-chart": return pickChart(t.dataset.path);
       case "render": return rerender(true);
       case "tab": S.tab = t.dataset.tab; return drawMain();
@@ -760,10 +793,10 @@
       case "defaults": {
         const ta = $("#values");
         ta.value = S.files ? S.files.values : "";
-        store.set("values:" + S.chart.path, ta.value);
+        store.set("values:" + chartKey(), ta.value);
         return rerender(true);
       }
-      case "clear-values": $("#values").value = ""; store.set("values:" + S.chart.path, ""); return rerender(true);
+      case "clear-values": $("#values").value = ""; store.set("values:" + chartKey(), ""); return rerender(true);
       case "hf-load": return hfLoad();
       case "hf-inventory": S.release = null; S.src = null; drawSide(); return drawMain();
       case "pick-release": return pickRelease(t.dataset.id);
@@ -860,14 +893,16 @@
     const v = e.target.type === "checkbox" ? e.target.checked : e.target.value;
     switch (id) {
       case "chart-filter": S.chartFilter = v; drawSide(); { const f = $("#chart-filter"); f.focus(); f.setSelectionRange(v.length, v.length); } return;
+      case "remote-ref": S.remote.ref = v; return;
+      case "remote-version": S.remote.version = v; return;
       case "hf-file": S.hfFile = v; store.set("hfFile", v); S.hf = null; S.release = null; drawSide(); return drawMain();
       case "hf-env": S.hfEnv = v; store.set("hfEnv", v); return;
       case "f-release": S.form.release = v; return schedule();
       case "f-namespace": S.form.namespace = v; return schedule();
       case "f-kube": S.form.kubeVersion = v; return schedule();
       case "f-auto": S.auto = v; store.set("auto", v); return;
-      case "values": store.set("values:" + S.chart.path, v); return schedule();
-      case "setlines": store.set("set:" + S.chart.path, v); return schedule();
+      case "values": store.set("values:" + chartKey(), v); return schedule();
+      case "setlines": store.set("set:" + chartKey(), v); return schedule();
       case "fold": S.fold = v; store.set("fold", v); return redrawKeepScroll();
       case "only-over": S.onlyOverridden = v; return drawMain();
       case "only-unref": S.onlyUnref = v; return drawMain();
@@ -916,8 +951,47 @@
 
   // ---- chart mode ------------------------------------------------------------
 
+  // pullRemote opens the chart in the form, or re-pulls the given remote chart.
+  async function pullRemote(again) {
+    const R = S.remote;
+    if (R.busy) return;
+    const want = again ? again.remote : { ref: R.ref.trim(), version: R.version.trim() };
+    if (!want.ref) { R.error = "Enter a chart first."; return drawSide(); }
+    const before = S.chart;
+    R.busy = true; R.error = "";
+    drawSide();
+    if (before && S.mode === "chart") refreshToolbar();
+    let path = "", error = "";
+    try {
+      const r = await api("chart/pull", { ref: want.ref, version: want.version, refresh: !!again });
+      path = r.path;
+      if (r.pull && !r.pull.ok) error = lastLines(r.pull.stderr, 6) || "helm pull failed";
+      else if (!path) error = "helm pull produced no chart";
+    } catch (e) { error = e.message; }
+    R.busy = false;
+    if (error) {
+      R.open = true;
+      R.error = (again && path ? "Re-pull failed, still showing the cached copy.\n" : "") + error;
+    } else await loadCharts();
+    if (S.mode !== "chart") return; // user moved on; the list is up to date
+    drawSide();
+    if (!error && !S.charts.some((c) => c.path === path)) { R.open = true; R.error = "The download is not a packaged Helm chart."; return drawSide(); }
+    if (!error && S.chart === before) return pickChart(path);
+    if (S.chart) refreshToolbar();
+  }
+
+  async function forgetRemote(path) {
+    try { await api("chart/forget", { path }); } catch (e) { S.remote.open = true; S.remote.error = e.message; return drawSide(); }
+    if (S.chart && S.chart.path === path) S.chart = null;
+    await loadCharts();
+    drawSide(); drawMain();
+  }
+
   async function pickChart(path) {
-    S.chart = S.charts.find((c) => c.path === path);
+    S.chart = S.charts.find((c) => c.path === path) || null;
+    if (!S.chart) return drawMain();
+    // the form follows the open chart, so trying another version is one edit
+    if (S.chart.remote) Object.assign(S.remote, { ref: S.chart.remote.ref, version: S.chart.remote.version, error: "" });
     S.files = null; S.src = null; S.res = null; S.docs = []; S.errors = []; S.notes = []; S.pickedDoc = -1;
     S.chartNote = "";
     drawSide();
@@ -952,8 +1026,8 @@
     if (S.mode === "helmfile") return S.release && renderRelease(false, true);
     if (!S.chart) return;
     if (S.busy) { S.pending = true; return; }
-    const valuesText = $("#values") ? $("#values").value : store.get("values:" + S.chart.path, "");
-    const setText = $("#setlines") ? $("#setlines").value : store.get("set:" + S.chart.path, "");
+    const valuesText = $("#values") ? $("#values").value : store.get("values:" + chartKey(), "");
+    const setText = $("#setlines") ? $("#setlines").value : store.get("set:" + chartKey(), "");
     const setLines = setText.split("\n").map((s) => s.trim()).filter((s) => s && !s.startsWith("#"));
     S.busy = true;
     refreshToolbar();
@@ -978,7 +1052,10 @@
     tmp.innerHTML = toolbarHTML();
     // keep focused inputs alive: only swap the status and button
     tb.querySelector(".status").replaceWith(tmp.querySelector(".status"));
-    tb.querySelector('[data-action="render"]').replaceWith(tmp.querySelector('[data-action="render"]'));
+    ["render", "remote-repull", "hf-refetch"].forEach((a) => {
+      const was = tb.querySelector(`[data-action="${a}"]`), now = tmp.querySelector(`[data-action="${a}"]`);
+      if (was && now) was.replaceWith(now);
+    });
   }
 
   function applyResult(res) {
@@ -1370,27 +1447,30 @@
     const rel = S.hf && S.hf.releases.find((r) => r.id === id);
     if (!rel) return;
     S.release = rel;
-    S.files = null; S.src = null; S.res = null; S.docs = []; S.errors = []; S.notes = []; S.pickedDoc = -1; S.chartNote = "";
+    S.files = null; S.src = null; S.res = null; S.docs = []; S.errors = []; S.notes = []; S.pickedDoc = -1; S.chartNote = ""; S.chartFetched = false;
     S.layers = HS.releaseLayers(rel, {});
     drawSide();
     renderRelease(true, false);
   }
 
-  async function renderRelease(withChart, force) {
+  async function renderRelease(withChart, force, refetch) {
     const rel = S.release;
     S.busy = true;
     drawMain();
     const base = { file: S.hfFile, env: S.hfEnv, release: rel.name, namespace: rel.namespace };
     const cached = !force && S.relCache.get(relKey(rel));
     const tpl = cached ? Promise.resolve(cached) : api("helmfile/template", Object.assign({ kubeVersion: S.form.kubeVersion }, base)).catch((e) => ({ ok: false, stdout: "", stderr: e.message, cmd: "", durationMs: 0 }));
-    const ch = withChart || !S.files ? api("helmfile/chart", Object.assign({ chart: rel.chart }, base)).catch((e) => ({ error: e.message })) : null;
+    const ch = withChart || !S.files ? api("helmfile/chart", Object.assign({ chart: rel.chart, version: rel.version || "", refresh: !!refetch }, base)).catch((e) => ({ error: e.message })) : null;
     const [res, chart] = await Promise.all([tpl, ch]);
     if (S.release !== rel) return; // user moved on
     S.busy = false;
     if (chart) {
       if (chart.chart) {
         S.files = chart.chart;
-        S.chartNote = chart.source === "fetch" ? "Chart source fetched into the local cache with helmfile fetch." : "";
+        S.chartFetched = chart.source === "fetch";
+        S.chartNote = !S.chartFetched ? ""
+          : chart.fetch && !chart.fetch.ok ? "Re-fetch failed, still showing the cached chart source: " + lastLines(chart.fetch.stderr, 4)
+          : `Chart source ${chart.fetch ? "fetched into" : "read from"} the local cache (${S.files.name} ${S.files.version}).`;
       } else {
         S.chartNote = "Chart source unavailable: " + (chart.error || (chart.fetch ? lastLines(chart.fetch.stderr, 4) : "fetch produced no chart"));
       }

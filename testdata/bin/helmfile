@@ -32,6 +32,8 @@ case "$cmd" in
       printf -- '---\n# Source: web/templates/secret.yaml\napiVersion: v1\nkind: Secret\nmetadata:\n  name: %s-db\nstringData:\n  password: %s\n' "${rel:-demo}" "$pw"
     fi
     sed "s/demo-/${rel:-demo}-/g" "$here/rendered.yaml" ;;
-  fetch) mkdir -p "$out/redis-shared/redis/18.1.0"; cp -r "$here/charts/web/charts/redis" "$out/redis-shared/redis/18.1.0/" ;;
+  fetch)
+    [[ -n "${HELMSCOPE_TEST_PULL_FAIL:-}" ]] && { echo "fake helmfile: fetch failed" >&2; exit 1; }
+    mkdir -p "$out/redis-shared/redis/18.1.0"; cp -r "$here/charts/web/charts/redis" "$out/redis-shared/redis/18.1.0/" ;;
   *) echo "fake helmfile: unsupported" >&2; exit 2 ;;
 esac

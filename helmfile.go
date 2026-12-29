@@ -2,8 +2,6 @@ package main
 
 import (
 	"bufio"
-	"crypto/sha256"
-	"encoding/hex"
 	"io/fs"
 	"net/http"
 	"os"
@@ -124,6 +122,7 @@ type helmfileReq struct {
 	Release     string `json:"release"`
 	Namespace   string `json:"namespace"`
 	Chart       string `json:"chart"`
+	Version     string `json:"version"` // pinned chart version, part of the fetch cache key
 	KubeVersion string `json:"kubeVersion"`
 	SkipDeps    *bool  `json:"skipDeps"`
 	Refresh     bool   `json:"refresh"`
@@ -232,26 +231,13 @@ func (s *server) handleHelmfileChart(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	h := sha256.Sum256([]byte(strings.Join([]string{abs, req.Env, req.Release, req.Namespace, req.Chart}, "\x00")))
-	out := filepath.Join(s.cfg.CacheDir, "fetch", hex.EncodeToString(h[:8]))
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if req.Refresh {
-		_ = os.RemoveAll(out)
-	}
-	var res *runResult
-	chartPath := findChart(out)
-	if chartPath == "" {
-		_ = os.RemoveAll(out)
-		if err := os.MkdirAll(out, 0o755); err != nil {
-			fail(w, 500, "cache: %v", err)
-			return
-		}
-		a := append(args, "--selector", releaseSelector(req), "fetch", "--output-dir", out)
-		rr := s.run(r.Context(), dir, s.cfg.Helmfile, a...)
-		res = &rr
-		chartPath = findChart(out)
+	out := filepath.Join(s.cfg.CacheDir, "fetch", cacheID(abs, req.Env, req.Release, req.Namespace, req.Chart, req.Version))
+	chartPath, res, err := s.cached(out, req.Refresh, func(tmp string) runResult {
+		return s.run(r.Context(), dir, s.cfg.Helmfile, append(args, "--selector", releaseSelector(req), "fetch", "--output-dir", tmp)...)
+	})
+	if err != nil {
+		fail(w, 500, "cache: %v", err)
+		return
 	}
 	if chartPath == "" {
 		writeJSON(w, 200, map[string]any{"chart": nil, "source": "fetch", "fetch": res})
