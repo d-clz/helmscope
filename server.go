@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +28,8 @@ func (s *server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/info", s.api(s.handleInfo))
 	mux.HandleFunc("GET /api/charts", s.api(s.handleCharts))
 	mux.HandleFunc("GET /api/chart/files", s.api(s.handleChartFiles))
+	mux.HandleFunc("POST /api/chart/pull", s.api(s.handlePull))
+	mux.HandleFunc("POST /api/chart/forget", s.api(s.handleForgetChart))
 	mux.HandleFunc("POST /api/render", s.api(s.handleRender))
 	mux.HandleFunc("GET /api/helmfiles", s.api(s.handleHelmfiles))
 	mux.HandleFunc("POST /api/helmfile/build", s.api(s.handleHelmfileBuild))
@@ -187,11 +190,11 @@ func (s *server) handleCharts(w http.ResponseWriter, r *http.Request) {
 	for i := range charts {
 		charts[i].Path = s.relPath(charts[i].Path)
 	}
-	writeJSON(w, 200, charts)
+	writeJSON(w, 200, append(charts, s.remoteCharts()...))
 }
 
 func (s *server) handleChartFiles(w http.ResponseWriter, r *http.Request) {
-	p, err := s.resolve(r.URL.Query().Get("path"))
+	p, _, err := s.resolveChart(r.URL.Query().Get("path"))
 	if err != nil {
 		fail(w, 400, "%v", err)
 		return
@@ -221,7 +224,7 @@ func (s *server) handleRender(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "bad request: %v", err)
 		return
 	}
-	chart, err := s.resolve(req.Chart)
+	chart, remote, err := s.resolveChart(req.Chart)
 	if err != nil {
 		fail(w, 400, "%v", err)
 		return
@@ -267,6 +270,14 @@ func (s *server) handleRender(w http.ResponseWriter, r *http.Request) {
 		args = append(args, "--dependency-update")
 	}
 	res := s.run(r.Context(), s.cfg.Root, s.cfg.Helm, args...)
-	res.Cmd = strings.Replace(res.Cmd, chart, req.Chart, 1)
+	// show the chart the way the user would type it, not as a cache path
+	shown := []string{req.Chart}
+	if remote != nil {
+		shown[0] = remote.Ref
+		if remote.Version != "" {
+			shown = append(shown, "--version", remote.Version)
+		}
+	}
+	res.Cmd = displayCmd(s.cfg.Helm, slices.Concat(args[:2], shown, args[3:]))
 	writeJSON(w, 200, res)
 }

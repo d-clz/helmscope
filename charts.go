@@ -27,7 +27,9 @@ type chartRef struct {
 	Version     string `json:"version"`
 	Description string `json:"description"`
 	Path        string `json:"path"`
-	Kind        string `json:"kind"` // dir | tgz
+	Kind        string `json:"kind"` // dir | tgz | remote
+
+	Remote *remoteRef `json:"remote,omitempty"` // where a remote chart came from
 }
 
 type chartFiles struct {

@@ -43,6 +43,38 @@ Point it at a folder of charts or helmfiles and it shows:
   The tab shows the exact `oc get` command for the kinds and namespaces the
   render produces.
 
+### Remote charts
+
+Charts don't have to be under the scan folder.
+
+- **Helmfile mode**: a release's chart can live in a Helm repo, an OCI registry
+  or anywhere else helmfile can fetch from. Only the helmfile and its values
+  need to be local. The source shown is cached per chart version; click
+  **Re-fetch chart** for unpinned releases or a version that was overwritten.
+- **Charts mode**: click **+ Open remote chart** and enter one of these. The
+  version can be exact, a range (`~1.4`), or empty for the latest.
+
+| Form | Needs |
+|---|---|
+| `oci://nexus.example.com/helm/app` | `helm registry login nexus.example.com`, if it asks for a login |
+| `nexus/app` | `helm repo add nexus https://…` and `helm repo update` |
+| `https://…/app-1.4.0.tgz` | nothing; leave the version empty |
+
+Pulled charts stay in the list until you click ✕. Your values and `--set` lines
+are shared by all versions of a remote chart, so you can open another version
+and see the same overrides against it. **Re-pull chart** replaces the cached
+copy; if that fails, the old copy stays.
+
+For a registry with a private CA, start helmscope with the extra `helm pull`
+arguments it needs:
+
+```bash
+export HELMSCOPE_PULL_ARGS='--ca-file /etc/ssl/corp-ca.pem'    # or --insecure-skip-tls-verify
+```
+
+These are split on spaces and shown in command lines, so don't put passwords
+there. helmscope never asks for or stores registry credentials.
+
 ### Compare sources
 
 Load an export by hand (**Load export…**, drag and drop, or **Paste**), or
@@ -92,7 +124,8 @@ Or grab a prebuilt release from GitHub Releases or Nexus
 | `-helmfile` | `helmfile` (`$HELMSCOPE_HELMFILE`) | helmfile binary |
 | `-kube-version` | helm's default (`$HELMSCOPE_KUBE_VERSION`) | Default `--kube-version` for `.Capabilities`, e.g. `1.30.0` for OCP 4.17 |
 | `-timeout` | `90s` | Per helm/helmfile call |
-| `-cache` | user cache dir | Where `helmfile fetch` puts remote charts |
+| `-cache` | user cache dir | Where `helm pull` and `helmfile fetch` put remote charts |
+| `-pull-args` | none (`$HELMSCOPE_PULL_ARGS`) | Extra `helm pull` arguments for remote charts, e.g. `--ca-file /etc/ssl/corp-ca.pem` |
 | `-live` | none (`$HELMSCOPE_LIVE`) | Exported cluster snapshots for Compare: a file, folder or glob with `{env}` and `{ns}` placeholders, e.g. `~/exports/{env}/{ns}.yaml` |
 
 `helm` and `helmfile` inherit your environment, so `HELM_REPOSITORY_CONFIG`,
@@ -103,9 +136,10 @@ Or grab a prebuilt release from GitHub Releases or Nexus
 | View | Command |
 |---|---|
 | Chart render | `helm template <release> <chart> --namespace <ns> -f <your values> --set … --kube-version … --include-crds --debug` |
+| Remote chart | `helm pull <ref> [--version=<v>] --destination <cache>` once, then rendered from the cached `.tgz` |
 | Helmfile inventory | `helmfile --file <f> --environment <env> build --embed-values` |
 | Release render | `helmfile … --selector name=<r>,namespace=<ns> template --skip-deps [--args --kube-version=…]` |
-| Release source | local chart path read in place; otherwise `helmfile … fetch --output-dir <cache>` once, then cached |
+| Release source | local chart path read in place; otherwise `helmfile … fetch --output-dir <cache>` once per chart version, then cached |
 
 The exact command line is shown in the toolbar and the Log tab.
 
@@ -190,6 +224,7 @@ web pages (including DNS-rebinding tricks) from calling the API or using a key.
 main.go         flags, embedded UI, server
 server.go       path guard, process runner, chart render API
 charts.go       chart discovery; loads dir or .tgz charts (nested subchart .tgz too)
+remote.go       remote charts: ref checks, helm pull, the chart cache
 helmfile.go     helmfile discovery, build/template/fetch API
 web/core.js     pure logic: manifest split, fold, map/resources, topology, provenance, mapping
 web/app.js      UI

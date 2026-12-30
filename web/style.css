@@ -356,3 +356,9 @@ dialog.dlg::backdrop { background: rgba(0, 0, 0, .45); }
 .dlg-row { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
 .dlg-row .grow { flex: 1; }
 .dlg-err { color: var(--err); font-size: 12px; min-height: 16px; margin-top: 4px; }
+
+/* remote chart form */
+.remote { border: 1px solid var(--line); border-radius: 6px; padding: 8px; margin-bottom: 8px; }
+.remote .link { margin-left: 8px; }
+.remote .errbar { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.list .x { float: right; color: var(--muted); font-weight: 400; }

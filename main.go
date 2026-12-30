@@ -32,6 +32,7 @@ type config struct {
 	KubeVersion string
 	Timeout     time.Duration
 	CacheDir    string
+	PullArgs    string // extra "helm pull" arguments, set at launch only
 	Live        string // path template for exported cluster snapshots, see live.go
 }
 
@@ -49,6 +50,7 @@ func main() {
 	flag.StringVar(&cfg.KubeVersion, "kube-version", envOr("HELMSCOPE_KUBE_VERSION", ""), "default --kube-version for .Capabilities (e.g. 1.30.0)")
 	flag.DurationVar(&cfg.Timeout, "timeout", 90*time.Second, "timeout for each helm/helmfile call")
 	flag.StringVar(&cfg.CacheDir, "cache", defCache, "cache dir for fetched remote charts")
+	flag.StringVar(&cfg.PullArgs, "pull-args", envOr("HELMSCOPE_PULL_ARGS", ""), "extra helm pull arguments for remote charts (e.g. \"--ca-file /etc/ssl/corp-ca.pem\")")
 	flag.StringVar(&cfg.Live, "live", envOr("HELMSCOPE_LIVE", ""), "exported cluster snapshots for Compare: file, folder or glob; {env} and {ns} are filled in (e.g. ~/exports/{env}/{ns}.yaml)")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()

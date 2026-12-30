@@ -11,5 +11,24 @@ case "${1:-}" in
       exit 1
     fi
     cat "$here/rendered.yaml" ;;
+  pull)
+    # packs the test chart as <name>-<version>.tgz, like the real one
+    echo "args: $*" >&2
+    ref="$2"; ver="9.9.9"; dest="."; shift 2
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --version=*) ver="${1#*=}"; shift ;;
+        --destination) dest="$2"; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    if [[ "$ref" == *missing* || -n "${HELMSCOPE_TEST_PULL_FAIL:-}" ]]; then
+      echo "Error: $ref:$ver: not found" >&2
+      exit 1
+    fi
+    tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+    cp -r "$here/charts/web" "$tmp/web"
+    sed "s/^version:.*/version: $ver/" "$here/charts/web/Chart.yaml" > "$tmp/web/Chart.yaml"
+    tar -czf "$dest/web-$ver.tgz" -C "$tmp" web ;;
   *) echo "fake helm: unsupported $*" >&2; exit 2 ;;
 esac
